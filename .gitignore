@@ -1,0 +1,37 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.python-version
+
+# Entornos locales
+.venv/
+venv/
+env/
+.env
+.env.*
+
+# Secretos y estado de esta app (viven en ~/.config y ~/.local, nunca en el repo)
+credentials.json
+client_secret*.json
+token.json
+config.toml
+*.log
+
+# IDE y agentes locales
+.idea/
+.vscode/
+.cursor/
+.claude/
+*.swp
+*~
+.DS_Store

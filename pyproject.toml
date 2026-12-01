@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gcal-ubuntu-notifier"
+version = "1.0.0"
+description = "Daemon ligero para vincular Google Calendar con notificaciones nativas de Ubuntu siempre activas"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+authors = [{ name = "Imanol Valenzuela" }]
+keywords = ["google-calendar", "ubuntu", "notifications", "systemd", "gtk"]
+classifiers = [
+    "Environment :: X11 Applications :: GTK",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Desktop Environment",
+]
+dependencies = [
+    "google-api-python-client>=2.140.0",
+    "google-auth-httplib2>=0.2.0",
+    "google-auth-oauthlib>=1.2.0",
+    "icalendar>=5.0.13",
+    "recurring-ical-events>=3.3.0",
+    "requests>=2.32.0",
+]
+
+[project.scripts]
+gcal-notify = "gcal_notifier.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

@@ -1,0 +1,64 @@
+# Configuración de Google Calendar Notifier para Ubuntu
+# Copia este archivo a ~/.config/gcal-ubuntu-notifier/config.toml
+# (o ejecuta `gcal-notify init` para generarlo automáticamente)
+
+# Modo de conexión:
+# - "oauth" : API oficial de Google Calendar (soporta todos tus calendarios, Meet links, recordatorios personalizados)
+# - "ical"  : URL privada en formato iCal (.ics) desde ajustes de Google Calendar (sin Google Cloud Console)
+# - "both"  : Combina ambos orígenes si están configurados
+provider = "oauth"
+
+# Cada cuántos segundos sincronizar con Google Calendar (por defecto: 180s = 3 min)
+sync_interval_seconds = 180
+
+# Cada cuántos segundos revisar el reloj local para disparar notificaciones puntuales
+check_interval_seconds = 15
+
+# Ventana hacia adelante (en horas) para descargar y cachear eventos
+lookahead_hours = 48
+
+[notifications]
+# Estilo visual de la alerta:
+# - "hud"    : Tarjeta flotante moderna estilo HUD (oscura, botones Unirse/Posponer, barra de progreso)
+# - "native" : Notificación estándar del sistema (notify-send limpio)
+ui_style = "hud"
+
+# Minutos antes de CADA evento en los que SIEMPRE se enviará notificación
+# Ejemplo: [30, 10, 1, 0] avisa 30 min antes, 10 min antes, 1 min antes y al empezar (0).
+lead_minutes = [15, 5, 0]
+
+# También incluir los recordatorios específicos configurados dentro de cada evento en Google Calendar
+include_google_event_reminders = true
+
+# Minuto a partir del cual la alerta es crítica (color rojo y queda fija hasta cerrarla o unirse)
+# Usa -1 para desactivar modo fijo
+critical_at_or_below_minutes = 1
+
+# Segundos antes de autocerrar alertas previas no críticas (se pausa al pasar el mouse encima)
+auto_close_seconds = 22
+
+# Minutos para el botón "Posponer" en la tarjeta HUD (0 para ocultar botón)
+snooze_minutes = 5
+
+# Reproducir sonido de alerta del sistema en cada notificación
+play_sound = true
+
+# Notificar también eventos de "Todo el día" (All-day events)
+notify_all_day_events = true
+
+# Hora local (HH:MM) para avisar de los eventos de "Todo el día" (si abres sesión más tarde ese día, te avisa al iniciar)
+all_day_notification_time = "09:00"
+
+# Ignorar eventos donde hayas respondido "No asistiré" (declined)
+skip_declined = true
+
+[oauth]
+# "all" monitorea todos los calendarios visibles/seleccionados en tu cuenta de Google.
+# O especifica una lista, ej: ["primary", "trabajo@empresa.com"]
+calendars = ["all"]
+
+[ical]
+# Si usas provider = "ical" o "both", pega aquí una o varias direcciones secretas en formato iCal (.ics)
+urls = [
+    # "https://calendar.google.com/calendar/ical/tu_correo%40gmail.com/private-xxxx/basic.ics"
+]
