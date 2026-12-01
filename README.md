@@ -30,7 +30,7 @@ El sonido usa `canberra-gtk-play` y, si no está, `paplay`. En una instalación 
 ## Instalación
 
 ```bash
-git clone https://github.com/<tu-usuario>/gcal-ubuntu-notifier.git
+git clone https://github.com/ImaaValenzuela/gcal-ubuntu-alert.git
 cd gcal-ubuntu-notifier
 chmod +x install.sh
 ./install.sh
