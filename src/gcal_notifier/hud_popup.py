@@ -97,6 +97,7 @@ class FloatingCalendarHUD(Gtk.Window):
         self._anim_step = 0
 
         self.set_title("Google Calendar")
+        self.set_type_hint(Gdk.WindowTypeHint.NOTIFICATION)
         self.set_decorated(False)
         self.set_resizable(False)
         self.set_keep_above(True)
@@ -477,6 +478,25 @@ class FloatingCalendarHUD(Gtk.Window):
         self.destroy()
 
 
+def _emit_ready() -> None:
+    if os.environ.pop("GCAL_HUD_HANDSHAKE", None) != "1":
+        return
+    try:
+        sys.stdout.write("HUD_READY\n")
+        sys.stdout.flush()
+    except BrokenPipeError:
+        pass
+    # Detach stdout so later library output never hits SIGPIPE after parent closes pipe
+    try:
+        devnull_fd = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(devnull_fd, sys.stdout.fileno())
+        finally:
+            os.close(devnull_fd)
+    except Exception:
+        pass
+
+
 def main() -> int:
     raw = ""
     if len(sys.argv) > 1:
@@ -491,6 +511,17 @@ def main() -> int:
         return 2
 
     win = FloatingCalendarHUD(payload)
+    ready_emitted = False
+
+    def notify_ready(*_args) -> bool:
+        nonlocal ready_emitted
+        if not ready_emitted:
+            ready_emitted = True
+            _emit_ready()
+        return False
+
+    win.connect("map-event", notify_ready)
+    GLib.timeout_add(300, notify_ready)
     win.show_all()
     Gtk.main()
     return 0

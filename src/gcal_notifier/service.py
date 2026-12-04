@@ -25,6 +25,7 @@ def render_unit_file() -> str:
     return (
         "[Unit]\n"
         "Description=Google Calendar Desktop Notifier for Ubuntu\n"
+        "PartOf=graphical-session.target\n"
         "After=graphical-session.target network-online.target\n"
         "Wants=network-online.target\n\n"
         "[Service]\n"
@@ -34,7 +35,7 @@ def render_unit_file() -> str:
         "RestartSec=10\n"
         "Environment=PYTHONUNBUFFERED=1\n\n"
         "[Install]\n"
-        "WantedBy=default.target\n"
+        "WantedBy=graphical-session.target\n"
     )
 
 
@@ -43,6 +44,8 @@ def install_systemd_service() -> Path:
     unit_path.write_text(render_unit_file(), encoding="utf-8")
 
     subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
+    # Remove any legacy symlink (e.g. default.target.wants) before enabling under graphical-session.target
+    subprocess.run(["systemctl", "--user", "disable", SERVICE_NAME], check=False)
     subprocess.run(
         ["systemctl", "--user", "enable", "--now", SERVICE_NAME], check=True
     )

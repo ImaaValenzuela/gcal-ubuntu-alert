@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import codecs
 import json
 import logging
 import os
+import selectors
 import shutil
 import subprocess
+import tempfile
 import time as time_mod
 from datetime import datetime, time, timedelta
 from pathlib import Path
@@ -23,6 +26,95 @@ SOUND_FILES = [
 ]
 
 _ACTIVE_HUD_PROCS: list[subprocess.Popen] = []
+_GRAPHICAL_ENV_KEYS = (
+    "DISPLAY",
+    "XAUTHORITY",
+    "WAYLAND_DISPLAY",
+    "XDG_SESSION_TYPE",
+    "XDG_CURRENT_DESKTOP",
+)
+_HUD_READY_TOKEN = b"HUD_READY"
+_HUD_STARTUP_TIMEOUT_SECONDS = 3.0
+
+
+def _unquote_systemd_value(raw_val: str) -> str:
+    if len(raw_val) >= 3 and raw_val.startswith("$'") and raw_val.endswith("'"):
+        return codecs.decode(raw_val[2:-1], "unicode_escape")
+    if len(raw_val) >= 2 and raw_val[0] == raw_val[-1] and raw_val[0] in ("'", '"'):
+        return raw_val[1:-1]
+    return raw_val
+
+
+def _systemd_user_env(base_env: dict[str, str]) -> dict[str, str]:
+    systemctl_bin = shutil.which("systemctl")
+    if not systemctl_bin:
+        return {}
+    try:
+        proc = subprocess.run(
+            [systemctl_bin, "--user", "show-environment"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            env=base_env,
+            check=False,
+        )
+    except Exception:
+        return {}
+    if proc.returncode != 0:
+        return {}
+
+    parsed: dict[str, str] = {}
+    for line in proc.stdout.splitlines():
+        key, sep, val = line.partition("=")
+        if sep and key:
+            parsed[key] = _unquote_systemd_value(val)
+    return parsed
+
+
+def _has_valid_xauthority(env: dict[str, str]) -> bool:
+    xauth = env.get("XAUTHORITY")
+    return bool(xauth) and Path(xauth).exists()
+
+
+def _find_xauthority_fallback(runtime_dir: Path) -> str | None:
+    if runtime_dir.exists():
+        mutter_auths = [
+            p
+            for p in runtime_dir.glob(".mutter-Xwaylandauth.*")
+            if p.is_file()
+        ]
+        if mutter_auths:
+            newest = max(mutter_auths, key=lambda p: p.stat().st_mtime)
+            return str(newest)
+    home_xauth = Path.home() / ".Xauthority"
+    if home_xauth.is_file():
+        return str(home_xauth)
+    return None
+
+
+def _find_display_fallback() -> str | None:
+    x11_dir = Path("/tmp/.X11-unix")
+    if not x11_dir.exists():
+        return None
+    nums: list[int] = []
+    for sock in x11_dir.glob("X*"):
+        suffix = sock.name[1:]
+        if suffix.isdigit():
+            nums.append(int(suffix))
+    if not nums:
+        return None
+    return f":{min(nums)}"
+
+
+def _find_wayland_fallback(runtime_dir: Path) -> str | None:
+    if not runtime_dir.exists():
+        return None
+    sockets = sorted(
+        p.name
+        for p in runtime_dir.glob("wayland-*")
+        if not p.name.endswith(".lock") and p.is_socket()
+    )
+    return sockets[0] if sockets else None
 
 
 def _desktop_env() -> dict[str, str]:
@@ -33,11 +125,33 @@ def _desktop_env() -> dict[str, str]:
         env["XDG_RUNTIME_DIR"] = str(runtime_dir)
     if "DBUS_SESSION_BUS_ADDRESS" not in env and (runtime_dir / "bus").exists():
         env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={runtime_dir / 'bus'}"
+
+    needs_refresh = any(k not in env for k in _GRAPHICAL_ENV_KEYS) or not _has_valid_xauthority(env)
+    if needs_refresh:
+        systemd_env = _systemd_user_env(env)
+        for key in _GRAPHICAL_ENV_KEYS:
+            if key not in env and key in systemd_env and systemd_env[key]:
+                env[key] = systemd_env[key]
+        if not _has_valid_xauthority(env):
+            sd_xauth = systemd_env.get("XAUTHORITY")
+            if sd_xauth and Path(sd_xauth).exists():
+                env["XAUTHORITY"] = sd_xauth
+
+    if not _has_valid_xauthority(env):
+        xauth_fallback = _find_xauthority_fallback(runtime_dir)
+        if xauth_fallback:
+            env["XAUTHORITY"] = xauth_fallback
+
+    if "WAYLAND_DISPLAY" not in env:
+        wayland_fallback = _find_wayland_fallback(runtime_dir)
+        if wayland_fallback:
+            env["WAYLAND_DISPLAY"] = wayland_fallback
+
     if "DISPLAY" not in env:
-        for disp_num in (0, 1):
-            if Path(f"/tmp/.X11-unix/X{disp_num}").exists():
-                env["DISPLAY"] = f":{disp_num}"
-                break
+        display_fallback = _find_display_fallback()
+        if display_fallback:
+            env["DISPLAY"] = display_fallback
+
     return env
 
 
@@ -72,6 +186,54 @@ def _next_stack_slot() -> int:
     return min(len(_ACTIVE_HUD_PROCS), 3)
 
 
+def _wait_for_hud_ready(proc: subprocess.Popen, timeout_seconds: float) -> bool:
+    stdout = proc.stdout
+    if stdout is None:
+        return proc.poll() is None
+
+    try:
+        fd = stdout.fileno()
+        is_real_fd = isinstance(fd, int) and fd >= 0
+    except Exception:
+        is_real_fd = False
+
+    if not is_real_fd:
+        return proc.poll() is None
+
+    deadline = time_mod.monotonic() + timeout_seconds
+    buf = bytearray()
+    with selectors.DefaultSelector() as sel:
+        sel.register(fd, selectors.EVENT_READ)
+        while True:
+            remaining = deadline - time_mod.monotonic()
+            if remaining <= 0:
+                return False
+            events = sel.select(timeout=remaining)
+            if not events:
+                return False
+            chunk = os.read(fd, 1024)
+            if not chunk:
+                try:
+                    proc.wait(timeout=0.2)
+                except subprocess.TimeoutExpired:
+                    pass
+                return False
+            buf.extend(chunk)
+            if any(line.strip() == _HUD_READY_TOKEN for line in buf.splitlines()):
+                return True
+
+
+def _terminate_failed_proc(proc: subprocess.Popen) -> None:
+    if proc.poll() is not None:
+        return
+    proc.terminate()
+    try:
+        proc.wait(timeout=1.0)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=1.0)
+
+
 def send_hud_popup(payload: dict[str, Any], *, play_sound: bool = True) -> bool:
     system_python = Path("/usr/bin/python3")
     hud_script = Path(__file__).with_name("hud_popup.py")
@@ -84,25 +246,27 @@ def send_hud_popup(payload: dict[str, Any], *, play_sound: bool = True) -> bool:
 
     env = _desktop_env()
     env["GDK_BACKEND"] = "x11"
+    env["GCAL_HUD_HANDSHAKE"] = "1"
 
+    stderr_file = tempfile.TemporaryFile(mode="w+b")
+    proc: subprocess.Popen | None = None
     try:
         raw_payload = json.dumps(payload, ensure_ascii=False)
         proc = subprocess.Popen(
             [str(system_python), str(hud_script), raw_payload],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=stderr_file,
             env=env,
         )
 
-        # Verify startup did not fail immediately
-        time_mod.sleep(0.15)
-        if proc.poll() not in (None, 0):
-            err_msg = (
-                proc.stderr.read().decode("utf-8", errors="replace").strip()
-                if proc.stderr
-                else ""
-            )
-            logger.warning("HUD popup falló (code=%s): %s", proc.returncode, err_msg)
+        ready = _wait_for_hud_ready(proc, _HUD_STARTUP_TIMEOUT_SECONDS)
+        if not ready:
+            timed_out = proc.poll() is None
+            _terminate_failed_proc(proc)
+            stderr_file.seek(0)
+            err_msg = stderr_file.read().decode("utf-8", errors="replace").strip()
+            reason = "timeout esperando ventana" if timed_out else f"code={proc.returncode}"
+            logger.warning("HUD popup falló (%s): %s", reason, err_msg)
             return False
 
         _ACTIVE_HUD_PROCS.append(proc)
@@ -110,8 +274,17 @@ def send_hud_popup(payload: dict[str, Any], *, play_sound: bool = True) -> bool:
             play_alert_sound()
         return True
     except Exception as exc:
+        if proc is not None:
+            _terminate_failed_proc(proc)
         logger.warning("No se pudo abrir la tarjeta HUD (usando fallback nativo): %s", exc)
         return False
+    finally:
+        if proc is not None and proc.stdout is not None:
+            try:
+                proc.stdout.close()
+            except Exception:
+                pass
+        stderr_file.close()
 
 
 def send_ubuntu_notification(
